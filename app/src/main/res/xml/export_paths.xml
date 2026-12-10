@@ -6,4 +6,6 @@
     <files-path name="traces" path="traces/" />
     <!-- Packs de course de la boîte noire (un ZIP par partage), jamais envoyés sans geste du pilote. -->
     <files-path name="blackbox" path="blackbox/exports/" />
+    <!-- Diagnostic R&D : un ZIP par capture, partagé seulement par un geste du pilote. -->
+    <files-path name="rd" path="rd/exports/" />
 </paths>

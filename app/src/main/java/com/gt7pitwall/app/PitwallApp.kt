@@ -146,7 +146,7 @@ class PitwallApp : Application() {
                 if (settings.discordMicInput) voiceInput.restart()
             }
         }
-        engine = PitwallEngine(radioOut, voiceInput, DatabaseRepository.load(this), RaceStore(this), java.io.File(filesDir, "blackbox")).also {
+        engine = PitwallEngine(radioOut, voiceInput, DatabaseRepository.load(this), RaceStore(this), java.io.File(filesDir, "blackbox"), java.io.File(filesDir, "rd")).also {
             // Boîte noire : réglage persistant du pilote, limites de stockage, informations techniques sans secret.
             it.courseRecorder?.limits = com.gt7pitwall.core.blackbox.BlackBox.Limits(
                 keepSessions = settings.blackBoxKeep,
@@ -154,6 +154,13 @@ class PitwallApp : Application() {
             )
             it.blackBoxAuto = settings.blackBoxAuto
             it.deviceInfo = { blackBoxDevice() }
+            it.appVersion = { blackBoxDevice().let { d -> d.appVersion to d.appBuild } }
+            // Diagnostic R&D : un plantage pendant une capture est écrit sur-le-champ, puis le gestionnaire d'origine agit.
+            val previous = Thread.getDefaultUncaughtExceptionHandler()
+            Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+                runCatching { it.rdCapture?.crash(error) }
+                previous?.uncaughtException(thread, error)
+            }
             voice.onAudible = { m, t -> it.onAudible(m, t, "haut-parleur") }
             discord.onAudible = { m, t -> it.onAudible(m, t, "Discord") }
             it.liveAudio = discord.liveAudio
@@ -195,6 +202,34 @@ class PitwallApp : Application() {
             )
         }
         // Mesure Black Box (Atelier) : batterie et température relevées chaque minute pendant la mesure.
+        // Diagnostic R&D : batterie, température et mémoire de l'application chaque minute pendant une capture.
+        CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
+            while (true) {
+                val rd = engine.rdCapture
+                if (rd?.running == true) {
+                    runCatching {
+                        val i = registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
+                        val level = i?.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1) ?: -1
+                        val scale = i?.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100) ?: 100
+                        val temp = i?.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)?.takeIf { t -> t != Int.MIN_VALUE }?.let { t -> t / 10f }
+                        val plugged = (i?.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
+                        if (level >= 0 && scale > 0) rd.event("BATTERIE", "batterie ${level * 100 / scale} %", details = buildMap {
+                            put("niveau_pct", "${level * 100 / scale}"); put("branche", if (plugged) "oui" else "non")
+                            temp?.let { t -> put("temperature_c", "$t") }
+                        })
+                        val rt = Runtime.getRuntime()
+                        val used = (rt.totalMemory() - rt.freeMemory()) / 1_048_576
+                        val live = rd.live()
+                        rd.event("MEMOIRE", "mémoire Java $used Mo", details = mapOf(
+                            "utilisee_mo" to "$used", "max_mo" to "${rt.maxMemory() / 1_048_576}",
+                            "trace_mo" to "%.1f".format(java.util.Locale.ROOT, live.traceBytes / 1_048_576.0),
+                            "paquets_perdus_enregistrement" to "${live.dropped}", "datagrammes" to "${live.packets}",
+                        ))
+                    }
+                }
+                kotlinx.coroutines.delay(60_000)
+            }
+        }
         CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
             while (true) {
                 if (engine.blackBox.running) {

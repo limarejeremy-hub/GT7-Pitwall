@@ -453,6 +453,7 @@ fun PitwallScreen(
                 val setup: @Composable () -> Unit = {
                     SectionTitle("GARAGE", "Connexion à la PS5, profil, réglages et historique.")
                     connectionCard()
+                    RdDiagnosticCard(engine)
                     OutlinedButton(onClick = { showHistory = true }, modifier = Modifier.fillMaxWidth().height(56.dp)) {
                         Text("Historique des courses et journaux", fontWeight = FontWeight.Bold)
                     }

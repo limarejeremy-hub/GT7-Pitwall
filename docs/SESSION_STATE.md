@@ -50,6 +50,13 @@ pneus, stands, Véga, UDP (aucune modification).
 - V515.1 à observer en course : débit de remplissage multi-pleins, service séquentiel, rappel « Box » au tour 2,
   gain des pneus neufs (`docs/V5151.md` § 10).
 
+## Mission Diagnostic R&D (10/12, GT7 1.73)
+- Branche `claude/diagnostic-rd` (base `claude/black-box`, #98). Rapport et protocole : `docs/RD_DIAGNOSTIC.md`.
+- Fait : `core/diagnostic/` (RdCapture, RdPack), `TelemetryClient.datagramTap` (passif), carte Garage « Diagnostic R&D »,
+  `lab rd-compare`, tests core 6 + lab 1 + app 1. Moteur UDP, stratégie et radio inchangés.
+- Recherche 1.73 : ITM par le volant (USB) très probable ; piste UDP NON fermée, à vérifier par capture PS5.
+- Prochaine action : CI + APK, puis captures PS5 du pilote (protocole § 6) et `lab rd-compare` 1.72 ↔ 1.73.
+
 ## Prochaine action
 Black Box : CI verte de #98, puis validation PS5/Fold (`docs/BLACK_BOX.md` § 9). Mission outillage close (CI de #97 verte). Prochaine mission : **Black Box** (une course = un ZIP
 partageable ; brief complet du pilote du 26/11 fourni en début de session). Nouvelle session, base

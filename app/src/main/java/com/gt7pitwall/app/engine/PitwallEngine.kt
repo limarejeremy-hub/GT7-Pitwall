@@ -166,6 +166,8 @@ class PitwallEngine(
     private val storage: RaceStorage? = null,
     /** Dossier de la boîte noire (traces par session) ; null : boîte noire indisponible (tests). */
     blackBoxRoot: java.io.File? = null,
+    /** Dossier du diagnostic R&D (captures et ZIP) ; null : indisponible (tests). */
+    rdRoot: java.io.File? = null,
 ) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -200,7 +202,13 @@ class PitwallEngine(
     val formatLog = com.gt7pitwall.core.telemetry.FormatLog()
 
     init {
-        scope.launch { client.status.collect { formatLog.onStatus(it, race.profile.id.label, System.currentTimeMillis()) } }
+        scope.launch {
+            client.status.collect {
+                val now = System.currentTimeMillis()
+                formatLog.onStatus(it, race.profile.id.label, now)
+                rdCapture?.let { rd -> if (rd.running) rd.onStatus(com.gt7pitwall.core.diagnostic.RdCapture.statusLabel(it), now) }
+            }
+        }
     }
 
     private val _state = MutableStateFlow(PitwallUiState(localCareer = PitwallLocalCareer.fromSessions(race.archivedSessions)))
@@ -514,6 +522,83 @@ class PitwallEngine(
             if (recorder.running) recorder.onFrame(plain, nowMs)
             if (bb != null && bb.armed && plain != null) bb.onFrame(plain, nowMs)
         }
+        // Diagnostic R&D : observation de chaque datagramme (déchiffré ou non), seulement pendant une capture.
+        val rd = rdCapture
+        client.datagramTap = if (rd == null || !rd.running) null else TelemetryClient.DatagramTap { plain, size, raw, nowMs ->
+            rd.onDatagram(plain, size, if (plain == null) raw else null, nowMs)
+        }
+    }
+
+    // ------------------------------------------------------------------ Diagnostic R&D (outil permanent de recherche)
+
+    /**
+     * Diagnostic R&D : un clic pour démarrer, un clic pour terminer et partager un seul ZIP. Pendant la capture, rien
+     * d'autre à faire : paquets bruts, formats, échantillons inconnus, événements de course, stratégie, Véga, erreurs et
+     * performances sont pris automatiquement. Ne modifie ni la négociation UDP, ni le moteur, ni la radio.
+     */
+    val rdCapture: com.gt7pitwall.core.diagnostic.RdCapture? = rdRoot?.let { com.gt7pitwall.core.diagnostic.RdCapture(java.io.File(it, "captures")) }
+    private val rdExports: java.io.File? = rdRoot?.let { java.io.File(it, "exports") }
+
+    /** Version de l'application pour le contexte de la capture (fournie par l'application). */
+    @Volatile var appVersion: () -> Pair<String, String> = { "inconnue" to "inconnu" }
+
+    fun startRd(gt7Version: String, mode: com.gt7pitwall.core.diagnostic.RdCapture.Mode, note: String): String? {
+        val rd = rdCapture ?: return null
+        val (v, b) = appVersion()
+        val id = rd.start(com.gt7pitwall.core.diagnostic.RdCapture.Context(gt7Version, mode, note, v, b))
+        rd.onStatus(com.gt7pitwall.core.diagnostic.RdCapture.statusLabel(client.status.value), System.currentTimeMillis())
+        race.journal.sessionId?.let { rd.event("SESSION", "session de course déjà ouverte au démarrage : $it") }
+        updateRawTap()
+        return id
+    }
+
+    /** Termine la capture en cours (sans export). */
+    fun stopRd(reason: String = "terminé par le pilote"): com.gt7pitwall.core.diagnostic.RdCapture.Meta? {
+        val m = rdCapture?.stop(reason)
+        updateRawTap()
+        return m
+    }
+
+    /**
+     * Termine la capture si elle tourne, puis assemble et vérifie le ZIP (hors du fil principal). [id] : une capture
+     * précédente ; null : la plus récente.
+     */
+    suspend fun exportRd(id: String? = null): ShareStatus = withContext(Dispatchers.IO) {
+        val rd = rdCapture ?: return@withContext ShareStatus("Diagnostic indisponible")
+        val out = rdExports ?: return@withContext ShareStatus("Diagnostic indisponible")
+        runCatching {
+            if (rd.running && (id == null || id == rd.current?.id)) stopRd()
+            val m = (id?.let { rd.meta(it) } ?: rd.captures().firstOrNull()) ?: return@runCatching ShareStatus("Aucune capture")
+            val end = m.endedAtMs ?: System.currentTimeMillis()
+            // Sessions de course du journal qui recouvrent la capture (début avant la fin, dernière ligne après le début).
+            val courses = storage?.let { s ->
+                val records = s.loadSessions().associateBy { it.id }
+                SessionJournal.sessions(s).filter { it.startedAtMs <= end }.mapNotNull { info ->
+                    val events = SessionJournal.load(s, info.id)
+                    val last = events.maxOfOrNull { it.timeMs } ?: info.startedAtMs
+                    if (last < m.startedAtMs) return@mapNotNull null
+                    val r = records[info.id]
+                    com.gt7pitwall.core.blackbox.BlackBoxPack.Course(
+                        sessionId = info.id, record = r, events = events,
+                        carName = r?.context?.carCode?.let { database.car(it)?.fullName },
+                        trackName = r?.context?.rules?.trackId?.let { t -> database.course(t)?.name },
+                        traceElsewhere = "trace brute dans raw/telemetry.gt7trace (une seule copie pour toute la capture R&D)",
+                    )
+                }.sortedBy { c -> c.events.firstOrNull()?.timeMs ?: 0L }
+            }.orEmpty()
+            out.mkdirs()
+            out.listFiles { f -> f.name.endsWith(".zip") }.orEmpty().sortedByDescending { it.lastModified() }.drop(2).forEach { it.delete() }
+            val extras = buildMap {
+                put("format_log.txt", runCatching { formatLog.export() }.getOrDefault(""))
+                put("connexion.txt", runCatching { formatLog.summary().joinToString("\n") }.getOrDefault(""))
+                if (blackBox.running || blackBoxRuns.last() != null) put("mesure_black_box.txt", blackBox.report().joinToString("\n"))
+            }
+            val res = com.gt7pitwall.core.diagnostic.RdPack.write(java.io.File(out, com.gt7pitwall.core.diagnostic.RdPack.fileName(m)), m, courses, deviceInfo(), extras = extras)
+            ShareStatus(
+                if (res.verification.ok) "Prêt : ${res.verification.status}" else "Export à vérifier : ${res.verification.status}",
+                res.file, res.bytes, m.durationMs, res.missing, res.verification.ok,
+            )
+        }.getOrElse { ShareStatus("Export impossible : ${it.message ?: it.javaClass.simpleName}") }
     }
 
     // ------------------------------------------------------------------ Boîte noire automatique (mission Black Box)
@@ -530,6 +615,7 @@ class PitwallEngine(
                         details = if (abnormal) mapOf("anomalie" to "oui") else emptyMap())
                 }
                 if (abnormal) _blackBoxAlert.value = text
+                rdCapture?.event(if (abnormal) "ANOMALIE" else "BOITE_NOIRE", text)
             }
             race.journal.lifecycle = com.gt7pitwall.core.race.SessionJournal.Lifecycle { id, began, finished ->
                 if (began) bb.onSessionBegin(id) else bb.onSessionEnd(id, finished)
@@ -733,6 +819,7 @@ class PitwallEngine(
     fun stop() {
         if (recorder.running) stopTrace()
         courseRecorder?.onTelemetryStopped()
+        rdCapture?.event("CONNEXION", "télémétrie arrêtée par Pitwall")
         client.stop()
         collectJob?.cancel()
         collectJob = null
@@ -1036,11 +1123,12 @@ class PitwallEngine(
                 lastGapMs = now
                 refreshGap()
             }
-        }
+        }.onFailure { e -> rdCapture?.event("ERREUR", "sondes de télémétrie : ${e.javaClass.simpleName}: ${e.message}") }
         mutex.withLock {
             race.engineer.askPositionEachLap = askPositionEachLap()
             val t0 = System.nanoTime()
             val messages = race.onPacket(p)
+            rdCapture?.let { rd -> if (rd.running) rd.onProcessing(System.nanoTime() - t0) }
             if (blackBox.running) {
                 blackBox.onPacket(p, System.nanoTime() - t0)
                 blackBoxRuns.seen(race.journal.sessionId)

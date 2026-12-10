@@ -69,6 +69,11 @@ object BlackBoxPack {
         val meta: BlackBox.Meta? = null,
         val carName: String? = null,
         val trackName: String? = null,
+        /**
+         * Diagnostic R&D : la trace brute est rangée ailleurs dans le même ZIP (une seule copie pour toute la capture) ;
+         * ce texte remplace alors la ligne « télémétrie brute absente ». null : comportement de la boîte noire.
+         */
+        val traceElsewhere: String? = null,
     )
 
     /** Informations techniques fournies par l'application (liste blanche : aucun secret, aucune adresse). */
@@ -168,7 +173,7 @@ object BlackBoxPack {
         return Result(target, target.length(), summaries.sumOf { it.durationMs }, allMissing, v)
     }
 
-    private class CourseSummary(
+    internal class CourseSummary(
         val sessionId: String,
         val title: String,
         val durationMs: Long,
@@ -177,7 +182,7 @@ object BlackBoxPack {
         val json: JSONObject,
     )
 
-    private fun writeCourse(zip: ZipOutputStream, folder: String, c: Course, device: Device, files: JSONArray, zone: ZoneId): CourseSummary {
+    internal fun writeCourse(zip: ZipOutputStream, folder: String, c: Course, device: Device, files: JSONArray, zone: ZoneId): CourseSummary {
         val r = c.record
         val events = c.events.sortedBy { it.seq }
         val missing = mutableListOf<String>()
@@ -199,7 +204,7 @@ object BlackBoxPack {
             runCatching { concat(segments).use { scan.run(it, csv.out) } }.onFailure { missing += "trace illisible au-delà de ${scan.frames} échantillons (${it.javaClass.simpleName})" }
             csv.finish(files, Nature.MESURE, "télémétrie lisible à 10 Hz (une ligne toutes les 100 ms), extraite de la trace")
         } else {
-            missing += "télémétrie brute absente : boîte noire inactive pendant cette course (journal et archive seuls)"
+            missing += c.traceElsewhere ?: "télémétrie brute absente : boîte noire inactive pendant cette course (journal et archive seuls)"
         }
         when (c.meta?.state) {
             BlackBox.State.RECOVERED -> missing += "trace récupérée après une fermeture brutale : les 2 dernières secondes au plus manquent"
@@ -714,10 +719,10 @@ object BlackBoxPack {
 
     // ------------------------------------------------------------------------------------------------ zip
 
-    private fun concat(files: List<File>): InputStream =
+    internal fun concat(files: List<File>): InputStream =
         SequenceInputStream(Collections.enumeration(files.map { it.inputStream().buffered(64 * 1024) }))
 
-    private class DigestingEntry(private val zip: ZipOutputStream, val path: String) {
+    internal class DigestingEntry(private val zip: ZipOutputStream, val path: String) {
         val digest: MessageDigest = MessageDigest.getInstance("SHA-256")
         var bytes = 0L
         val out: OutputStream
@@ -738,24 +743,24 @@ object BlackBoxPack {
         }
     }
 
-    private fun put(zip: ZipOutputStream, path: String, data: ByteArray, files: JSONArray, nature: Nature, description: String) {
+    internal fun put(zip: ZipOutputStream, path: String, data: ByteArray, files: JSONArray, nature: Nature, description: String) {
         val e = DigestingEntry(zip, path)
         e.out.write(data)
         e.finish(files, nature, description)
     }
 
-    private fun putStream(zip: ZipOutputStream, path: String, input: InputStream, files: JSONArray, nature: Nature, description: String) {
+    internal fun putStream(zip: ZipOutputStream, path: String, input: InputStream, files: JSONArray, nature: Nature, description: String) {
         val e = DigestingEntry(zip, path)
         input.use { it.copyTo(e.out, 64 * 1024) }
         e.finish(files, nature, description)
     }
 
-    private fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
+    internal fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
 
     // ------------------------------------------------------------------------------------------------ vérification
 
-    private val IPV4 = Regex("\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b")
-    private val SECRET = Regex("[A-Za-z0-9_-]{20,}\\.[A-Za-z0-9_-]{4,}\\.[A-Za-z0-9_-]{20,}|(?i)(api[_-]?key|token|bearer|password)\\s*[:=]\\s*\\S{8,}")
+    internal val IPV4 = Regex("\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b")
+    internal val SECRET = Regex("[A-Za-z0-9_-]{20,}\\.[A-Za-z0-9_-]{4,}\\.[A-Za-z0-9_-]{20,}|(?i)(api[_-]?key|token|bearer|password)\\s*[:=]\\s*\\S{8,}")
 
     /**
      * Rouvre le pack et contrôle : manifeste lisible et du bon format, présence des fichiers obligatoires de chaque

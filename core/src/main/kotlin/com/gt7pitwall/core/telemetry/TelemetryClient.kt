@@ -165,6 +165,17 @@ class TelemetryClient(
     @Volatile
     var rawTap: RawTap? = null
 
+    /**
+     * Diagnostic R&D : chaque datagramme reçu avec ses octets tels que reçus ([raw] : tampon de réception réutilisé,
+     * à copier pendant l'appel si besoin). Observation seulement : ni la négociation, ni le heartbeat, ni le décodage ne
+     * changent. null (défaut) : aucun coût.
+     */
+    fun interface DatagramTap {
+        fun onDatagram(plain: ByteArray?, size: Int, raw: ByteArray, nowMs: Long)
+    }
+
+    @Volatile var datagramTap: DatagramTap? = null
+
     @Volatile
     private var socket: DatagramSocket? = null
     private var job: Job? = null
@@ -323,6 +334,7 @@ class TelemetryClient(
                 val plain = GT7Crypto.decrypt(buffer, datagram.length)
                 val packet = plain?.let(TelemetryParser::parseDecrypted)
                 rawTap?.let { tap -> runCatching { tap.onFrame(if (packet != null) plain else null, datagram.length, clock()) } }
+                datagramTap?.let { tap -> runCatching { tap.onDatagram(if (packet != null) plain else null, datagram.length, buffer, clock()) } }
                 if (packet == null) {
                     invalidPackets++
                     lastInvalidSize = datagram.length

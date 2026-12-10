@@ -6,7 +6,9 @@ Ingénieur de course Android natif (Galaxy Fold) pour Gran Turismo 7 sur PS5 : t
 ## Branches (vérifier avant de partir d'une base)
 - `main` n'est PAS l'application : commit initial + workflows CI seulement.
 - L'application vit sur une pile de PR brouillons empilées (chacune a pour base la précédente). La plus récente
-  connue : `claude/v515-1-strategy-precision` (V515.1, précision stratégique, `docs/V5151.md`), base `claude/v515-strategy-command` (V515, PR #95, comparateur de stratégies et contrôleur, `docs/V515.md`), base
+  connue : `claude/diagnostic-rd` (Diagnostic R&D, ZIP unique de recherche, `docs/RD_DIAGNOSTIC.md`), base `claude/black-box`
+  (PR #98, boîte noire, `docs/BLACK_BOX.md`), base `claude/pitwall-token-optimization-l58g31` (PR #97), base
+  `claude/v515-1-strategy-precision` (V515.1, précision stratégique, `docs/V5151.md`), base `claude/v515-strategy-command` (V515, PR #95, comparateur de stratégies et contrôleur, `docs/V515.md`), base
   `claude/v514-tyre-fuel-pit` (V514, PR #94, diagnostic des 4 pneus, `docs/V514.md`), base `claude/v513-endurance-intelligence`
   (V513, PR #93, Lab et docs seulement), base `claude/v512-lot2-carburant-stands`
   (V512 lot 2, PR #92, dernière version du moteur et de l'APK ; lot 1 = PR #91 ; V511 = PR #86). Vérifier `git branch -r --sort=-committerdate` : une version plus
@@ -25,7 +27,7 @@ Ingénieur de course Android natif (Galaxy Fold) pour Gran Turismo 7 sur PS5 : t
 - `lab/` : Pitwall Lab (rejeu de traces, hors APK). `tools/pitwall-lab-mcp/` : serveur MCP du Lab.
 - Docs de référence : `docs/V511_AUDIT.md` (état, matrice, P0-P2), `docs/UDP_FIELDS.md`, `docs/POSITION_RADIO.md`,
   `docs/DEV_ECOSYSTEM.md` (outils et agents), `docs/LE_MANS_2026.md` (Le Mans 14 tours), `docs/V512_LE_MANS.md` (analyse de la course du 23/11, lots V512), `docs/V512_LOT2.md` (carburant, stands, radio, pneus), `docs/BLACK_BOX.md` (boîte noire, pack ZIP de course,
-  `lab import-course`).
+  `lab import-course`), `docs/RD_DIAGNOSTIC.md` (Diagnostic R&D, GT7 1.73, `lab rd-compare`).
 
 ## Commandes (sans SDK Android)
 - Tests du cœur et du Lab : `./gradlew -p lab/standalone :core:test :lab:test`
