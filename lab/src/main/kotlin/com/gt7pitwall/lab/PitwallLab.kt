@@ -35,6 +35,7 @@ import kotlin.system.exitProcess
  *   vega    <trace> [scenarios] [md]    banc vega-golden : questions à Véga sur des états reconstitués (moteur déterministe)
  *   vega-diff <a.json> <b.json> [la] [lb] [md]  améliorations et régressions de Véga entre deux versions
  *   import-course <pack.zip> [md]       pack Black Box : vérifie, rejoue, compare EN_COURSE et SIMULATION, rapport
+ *   rd-compare <A> <B> [md]             Diagnostic R&D : compare deux captures (ZIP R&D ou .gt7trace) : tailles, octets apparus
  *   list    <dossier>                   traces disponibles
  *   gabarit <dossier>                   trace FABRIQUÉE pour les tests (jamais une mesure)
  * Sortie : JSON sur la sortie standard. Les traces sont privées : le Lab ne les copie ni ne les publie.
@@ -94,10 +95,14 @@ object PitwallLab {
             File(args.getOrNull(1) ?: error("import-course <pack.zip> [rapport.md]")),
             args.getOrNull(2)?.let(::File),
         )
+        "rd-compare" -> RdCompare.run(
+            File(args.getOrNull(1) ?: error("rd-compare <A.zip|A.gt7trace> <B.zip|B.gt7trace> [rapport.md]")),
+            File(args.getOrNull(2) ?: error("rd-compare <A> <B> [rapport.md]")),
+        ).also { d -> args.getOrNull(3)?.let { File(it).writeText(RdCompare.markdown(d)) } }
         "gabarit" -> JSONObject().put("gabarit", Gabarit.write(File(args.getOrNull(1) ?: error("gabarit <dossier>"))).absolutePath)
             .put("gabarit_endurance", Gabarit.writeEndurance(File(args[1])).absolutePath)
             .put("nature", "Trace FABRIQUÉE pour tester le Lab ; jamais une mesure.")
-        else -> error("commande inconnue : inspect | replay | import-course | anomalies | endurance | carburant | diff | vega | vega-diff | list | gabarit")
+        else -> error("commande inconnue : inspect | replay | import-course | rd-compare | anomalies | endurance | carburant | diff | vega | vega-diff | list | gabarit")
     }
 
     /** Trace fabriquée (gabarit de test) : signalée en tête de tout rapport. */
