@@ -8,10 +8,25 @@ TOUT ce qui sert à comprendre GT7 et Pitwall, à chaque nouvelle version du jeu
 Garage → carte **Diagnostic R&D** :
 1. Version de GT7 (écran titre de la PS5 ; la PS5 ne la transmet pas), mode (contre-la-montre, course hors ligne,
    Sport A/B/C, salon, autre), note facultative.
-2. **Démarrer le diagnostic**. Rouler. Rien d'autre à lancer.
+2. **Démarrer le diagnostic** depuis un menu de GT7. Pitwall lance seul la **sonde des formats** (environ 5 min,
+   télémétrie coupée), puis reprend la télémétrie. Rouler. Rien d'autre à lancer.
 3. **Terminer et partager** : un seul `Pitwall_RD_<date>_<mode>_GT7-<version>.zip`, vérifié, feuille de partage Android.
 
 Une capture interrompue (fermeture brutale, plantage) reste sur le téléphone : « Exporter la capture interrompue ».
+
+### Sonde des formats automatique (décision de Jeremy, 14/12/2026)
+- Au démarrage, la sonde part seule **seulement** si Pitwall a reçu un paquet dans les 3 dernières secondes et que ce
+  paquet dit « voiture hors piste » (0x8E bit 0 à 0 : menus, chargement). Sinon, la raison est notée dans le ZIP
+  (pas de télémétrie, voiture en piste, sonde déjà en cours) et la capture continue normalement.
+- Liste essayée : A à Z et `~`, avec un témoin « A » intercalé toutes les quatre lettres (`TelemetryClient.AUTO_SCAN`,
+  32 essais). Une lettre inconnue ne fait rien envoyer à la PS5 ; le témoin renvoie des paquets lisibles.
+- Arrêt : dès qu'un paquet lisible reçu pendant la sonde dit « voiture en piste », la sonde s'arrête et la télémétrie
+  normale reprend au plus 2 s après (moins d'une minute après l'entrée en piste, au pire six lettres sans témoin).
+- Résultats : événements `SONDE` (synthèse + un par octet essayé : paquets, tailles, clés connues, flux précédent
+  encore actif) dans `app/events.jsonl`, repris dans `formats/formats.json` → `sonde_des_formats`. Le README dit si la
+  sonde manque et pourquoi. Le bouton manuel du Garage reste disponible ; une sonde manuelle pendant une capture est
+  aussi rangée dans le ZIP.
+- **HYPOTHÈSE à vérifier sur PS5** : GT7 envoie des paquets dans ses menus (sinon la sonde ne part jamais et le ZIP le dit).
 
 ## 2. Contenu du ZIP (format `gt7pitwall-rd` v1)
 | Fichier | Contenu | Nature |
@@ -21,7 +36,7 @@ Une capture interrompue (fermeture brutale, plantage) reste sur le téléphone :
 | `context.json` | version de GT7 et mode déclarés, note, version et build de Pitwall, téléphone, réglages (liste blanche) | DECLARATION |
 | `raw/telemetry.gt7trace` | **tous** les paquets déchiffrés, sans décimation, + heure de réception (GT7PWTR1, rejouable) | MESURE |
 | `raw/unknown_encrypted.bin` + `.json` | datagrammes que Pitwall ne sait pas déchiffrer, tels que reçus (16 par taille, 256 au plus) ; l'index dit quelles clés connues (A, B, ~, C) déchiffrent leur en-tête | MESURE / CALCUL |
-| `formats/formats.json` | tailles reçues, illisibles par taille, changements de taille, heartbeat demandé / format reçu / replis | MESURE |
+| `formats/formats.json` | tailles reçues, illisibles par taille, changements de taille, heartbeat demandé / format reçu / replis, `sonde_des_formats` (réponse de la PS5 à chaque octet de heartbeat) | MESURE |
 | `decoded/telemetry_10hz.csv` | télémétrie décodée (outil de la boîte noire) | MESURE |
 | `decoded/measured.json` | qualité du flux, positions (0x84), immobilisations, ravitaillements, tours, pneus par tour, coupures | MESURE |
 | `decoded/field_census.json` | par taille : octets toujours nuls, part non nulle de chaque octet ; rapport conseillé ; voitures 0x124 ; 8e rapport (0x120) | MESURE |
@@ -87,7 +102,10 @@ Analyse (ici, sur PC) : `lab rd-compare` 1.72 ↔ 1.73 pour chaque essai, lectur
 et de `formats/formats.json`. Rien n'est intégré au moteur sans preuve reproductible sur plusieurs captures.
 
 ## 7. Tests (PC/CI ; rien n'est validé sur PS5 ni sur le Fold)
-- `RdCaptureTest` (core, 6) : ZIP complet et vérifié (tailles 368/400, échantillons, clés testées, recensement,
+- Sonde automatique : `TelemetryClientTest.autoScanStopsAsSoonAsTheCarIsOnTrack` (fausse PS5 : menus puis piste),
+  `RdCaptureTest.formatScanResultsGoIntoTheZip`, `scanNotLaunchedSaysWhyInTheZip`,
+  `autoScanKeepsEveryLetterAndAReadableWitnessAtLeastEverySixLetters`.
+- `RdCaptureTest` (core, 6 d'origine) : ZIP complet et vérifié (tailles 368/400, échantillons, clés testées, recensement,
   sessions de course, masquage), ZIP falsifié refusé, fermeture brutale récupérée et exportable, capture vide
   qui dit ce qui manque, coût du fil de réception sur 1 h à 60 Hz, rétention et nettoyage des saisies.
 - `RdCompareTest` (lab, 1) ; `RdShareTest` (app, Robolectric) : FileProvider `rd/exports/`, un seul ZIP relu et vérifié.

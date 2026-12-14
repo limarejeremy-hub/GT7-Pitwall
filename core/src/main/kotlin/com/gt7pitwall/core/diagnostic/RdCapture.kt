@@ -187,6 +187,32 @@ class RdCapture(
         if (changed) event("CONNEXION", text, nowMs)
     }
 
+    /**
+     * Fin d'une sonde des formats pendant la capture : un événement SONDE de synthèse, puis un par octet de heartbeat
+     * essayé (paquets, tailles, clés connues qui les déchiffrent). Repris dans `formats/formats.json`.
+     */
+    fun onFormatScan(scan: com.gt7pitwall.core.telemetry.TelemetryClient.FormatScan, nowMs: Long = clock()) {
+        if (!running) return
+        val how = if (scan.stopIfOnTrack) "automatique (menus)" else "manuelle"
+        val end = when {
+            scan.stoppedOnTrack -> "arrêtée : voiture en piste"
+            scan.results.size < scan.total -> "arrêtée avant la fin"
+            else -> "complète"
+        }
+        val answered = scan.results.filter { it.packets > 0 }.joinToString(", ") { r -> "${r.heartbeat} → ${r.sizes.keys.joinToString("/")} octets" }
+        event(SCAN_EVENT, "sonde des formats $how, $end : ${scan.results.size}/${scan.total} octets essayés ; réponses : ${answered.ifEmpty { "aucune" }}", nowMs,
+            mapOf("lancement" to how, "fin" to end, "essayes" to "${scan.results.size}", "prevus" to "${scan.total}"))
+        scan.results.forEach { r ->
+            event(SCAN_EVENT, "heartbeat '${r.heartbeat}' : ${r.packets} paquet(s)", nowMs, mapOf(
+                "heartbeat" to "${r.heartbeat}",
+                "paquets" to "${r.packets}",
+                "tailles" to r.sizes.entries.joinToString(" ") { "${it.key}:${it.value}" },
+                "cles_connues" to r.keys.joinToString(" ") { it.name },
+                "flux_precedent_encore_actif" to "${r.previousStreamStillOn}",
+            ))
+        }
+    }
+
     /** Temps de calcul du moteur pour un paquet (fil du moteur). */
     fun onProcessing(ns: Long) {
         if (!running) return
@@ -337,6 +363,22 @@ class RdCapture(
          * État de connexion réduit à ce qui sert la recherche (format reçu, heartbeat demandé, replis), sans adresse ni
          * débit instantané : une ligne n'est écrite que lorsqu'il change vraiment.
          */
+        const val SCAN_EVENT = "SONDE"
+
+        /**
+         * Sonde des formats automatique au démarrage du diagnostic : renvoie null pour la lancer, sinon la raison de ne
+         * pas la lancer. Elle coupe la télémétrie quelques minutes : seulement si GT7 envoie des paquets ([lastPacketAgeMs]
+         * récent) et que le dernier dit « voiture hors piste » (menus, chargement).
+         */
+        fun autoScanRefusal(lastPacketAgeMs: Long?, onTrack: Boolean, scanBusy: Boolean): String? = when {
+            scanBusy -> "une sonde est déjà en cours"
+            lastPacketAgeMs == null || lastPacketAgeMs > AUTO_SCAN_MAX_PACKET_AGE_MS -> "aucune télémétrie reçue : connecte Pitwall à la PS5, ou lance la sonde à la main dans le Garage"
+            onTrack -> "voiture en piste : la sonde coupe la télémétrie, elle ne part que dans les menus de GT7"
+            else -> null
+        }
+
+        const val AUTO_SCAN_MAX_PACKET_AGE_MS = 3_000L
+
         fun statusLabel(s: com.gt7pitwall.core.telemetry.ConnectionStatus): String = when (s) {
             is com.gt7pitwall.core.telemetry.ConnectionStatus.Stopped -> "télémétrie arrêtée"
             is com.gt7pitwall.core.telemetry.ConnectionStatus.Searching -> "recherche de la PS5 (heartbeats envoyés)"

@@ -158,7 +158,11 @@ object RdPack {
                 .put("changements_de_taille", m.stats?.optInt("changements_de_taille") ?: 0)
                 .put("formats_lus_dans_la_trace", scan?.formats?.let { JSONObject(it) } ?: JSONObject())
                 .put("connexion_et_format", JSONArray(events.filter { it.optString("type") in setOf("CONNEXION", "FORMAT") }.take(5_000)))
+                .put("sonde_des_formats", JSONArray(events.filter { it.optString("type") == RdCapture.SCAN_EVENT }.take(500)))
                 .put("reference", "tailles connues : A 296, B 316, ~ 344, C 368 octets ; toute autre taille est un format inconnu (MESURE de taille, signification INCONNUE)")
+            val scanEvents = events.filter { it.optString("type") == RdCapture.SCAN_EVENT }
+            if (scanEvents.any { it.optJSONObject("details")?.has("heartbeat") == true }) item("sonde des formats", true)
+            else item("sonde des formats", false, scanEvents.lastOrNull()?.optString("texte")?.takeIf { it.isNotEmpty() } ?: "non lancée pendant la capture")
             BlackBoxPack.put(zip, "formats/formats.json", fmt.toString(2).toByteArray(), files, Nature.MESURE, "tailles, heartbeats et changements de format")
             if (m.stats == null) item("statistiques de réception", false, "capture interrompue avant la fin (fermeture brutale) : seuls la trace et les événements sont disponibles")
 

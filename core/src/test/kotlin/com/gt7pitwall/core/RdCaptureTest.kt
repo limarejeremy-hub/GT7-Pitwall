@@ -9,6 +9,7 @@ import com.gt7pitwall.core.race.JournalType
 import com.gt7pitwall.core.telemetry.ConnectionStatus
 import com.gt7pitwall.core.telemetry.GT7Crypto
 import com.gt7pitwall.core.telemetry.PacketFormat
+import com.gt7pitwall.core.telemetry.TelemetryClient
 import org.json.JSONObject
 import java.io.File
 import java.nio.ByteBuffer
@@ -194,6 +195,59 @@ class RdCaptureTest {
         assertEquals(0L, m.stats!!.getJSONObject("trace").getLong("dropped"))
         // Paquet identique répété : très compressible ; on vérifie seulement l'ordre de grandeur (< 20 Mo).
         assertTrue(m.trace.length() < 20L * 1_048_576, "trace ${m.trace.length()} octets")
+    }
+
+    @Test fun formatScanResultsGoIntoTheZip() {
+        val root = tmp()
+        val rd = RdCapture(root, clock = { now })
+        rd.start(ctx)
+        rd.event(RdCapture.SCAN_EVENT, "sonde des formats lancée automatiquement (menus de GT7)", now)
+        now += 60_000
+        rd.onFormatScan(TelemetryClient.FormatScan(
+            running = false, done = 3, total = 32, stopIfOnTrack = true, stoppedOnTrack = true,
+            results = listOf(
+                TelemetryClient.ProbeResult('A', 120, mapOf(296 to 120), listOf(PacketFormat.A), false),
+                TelemetryClient.ProbeResult('B', 0, emptyMap(), emptyList(), false),
+                TelemetryClient.ProbeResult('D', 40, mapOf(400 to 40), emptyList(), true),
+            ),
+        ), now)
+        val m = rd.stop()!!
+        val res = RdPack.write(File(root, "s.zip"), m, emptyList(), device)
+        assertTrue(res.verification.ok, res.verification.status)
+        assertFalse(res.missing.any { "sonde des formats" in it }, res.missing.toString())
+        ZipFile(res.file).use { z ->
+            val sonde = JSONObject(zipText(z, "formats/formats.json")).getJSONArray("sonde_des_formats")
+            assertEquals(1 + 1 + 3, sonde.length())
+            val summary = sonde.getJSONObject(1)
+            assertEquals("arrêtée : voiture en piste", summary.getJSONObject("details").getString("fin"))
+            assertTrue("D → 400 octets" in summary.getString("texte"), summary.getString("texte"))
+            val d = sonde.getJSONObject(4).getJSONObject("details")
+            assertEquals("D", d.getString("heartbeat"))
+            assertEquals("400:40", d.getString("tailles"))
+            assertEquals("true", d.getString("flux_precedent_encore_actif"))
+        }
+    }
+
+    @Test fun scanNotLaunchedSaysWhyInTheZip() {
+        assertEquals(null, RdCapture.autoScanRefusal(lastPacketAgeMs = 500, onTrack = false, scanBusy = false))
+        assertTrue("en piste" in RdCapture.autoScanRefusal(500, onTrack = true, scanBusy = false)!!)
+        assertTrue("aucune télémétrie" in RdCapture.autoScanRefusal(null, onTrack = false, scanBusy = false)!!)
+        assertTrue("aucune télémétrie" in RdCapture.autoScanRefusal(10_000, onTrack = false, scanBusy = false)!!)
+        assertTrue("déjà en cours" in RdCapture.autoScanRefusal(500, onTrack = false, scanBusy = true)!!)
+        val root = tmp()
+        val rd = RdCapture(root, clock = { now })
+        rd.start(ctx)
+        rd.event(RdCapture.SCAN_EVENT, "sonde des formats non lancée : " + RdCapture.autoScanRefusal(500, true, false), now)
+        val m = rd.stop()!!
+        val res = RdPack.write(File(root, "n.zip"), m, emptyList(), device)
+        assertTrue(res.missing.any { "sonde des formats" in it && "en piste" in it }, res.missing.toString())
+    }
+
+    @Test fun autoScanKeepsEveryLetterAndAReadableWitnessAtLeastEverySixLetters() {
+        val auto = TelemetryClient.AUTO_SCAN
+        assertEquals(TelemetryClient.DEFAULT_SCAN.toSet(), auto.toSet())
+        var gap = 0
+        auto.forEach { c -> gap = if (c in "ABC~") 0 else gap + 1; assertTrue(gap <= 6, auto.joinToString("")) }
     }
 
     @Test fun retentionAndInputCleaning() {
