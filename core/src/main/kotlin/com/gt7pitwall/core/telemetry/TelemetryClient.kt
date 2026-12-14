@@ -102,6 +102,10 @@ class TelemetryClient(
         val done: Int = 0,
         val total: Int = 0,
         val results: List<ProbeResult> = emptyList(),
+        /** Sonde lancée avec arrêt automatique si la voiture est en piste (diagnostic R&D). */
+        val stopIfOnTrack: Boolean = false,
+        /** La sonde s'est arrêtée seule : un paquet déchiffré disait « voiture en piste ». */
+        val stoppedOnTrack: Boolean = false,
     )
 
     private val _scan = MutableStateFlow(FormatScan())
@@ -115,22 +119,35 @@ class TelemetryClient(
     @Volatile
     private var scanCancel = false
 
+    @Volatile
+    private var scanStopIfOnTrack = false
+
     /**
      * Essaie chaque octet de [heartbeats] tour à tour : silence jusqu'à l'arrêt du flux, puis heartbeat pendant
      * [Config.scanProbeMs]. La télémétrie normale est interrompue pendant la sonde (à lancer dans les menus) : les
      * paquets reçus ne servent qu'au diagnostic et ne sont publiés nulle part. Ensuite, ou après [cancelFormatScan],
      * la télémétrie reprend avec le format préféré, après l'arrêt du dernier flux sondé. N'utilise que l'interface publique de GT7 (un octet UDP vers le port 33739).
+     *
+     * [stopIfOnTrack] : chaque paquet reçu pendant la sonde est déchiffré avec les clés connues ; dès que l'un d'eux porte
+     * le drapeau « voiture en piste » (0x8E bit 0), la sonde s'arrête et la télémétrie normale reprend sans attendre le
+     * silence. Un flux qu'aucune clé connue ne déchiffre ne peut pas déclencher cet arrêt : d'où [AUTO_SCAN], qui
+     * intercale un témoin « A » toutes les quatre lettres. Les doublons ne sont gardés qu'avec [stopIfOnTrack].
      */
-    fun startFormatScan(heartbeats: List<Char> = DEFAULT_SCAN) {
+    fun startFormatScan(heartbeats: List<Char> = DEFAULT_SCAN, stopIfOnTrack: Boolean = false) {
         scanCancel = false
-        scanRequest = heartbeats.distinct()
+        scanStopIfOnTrack = stopIfOnTrack
+        scanRequest = if (stopIfOnTrack) heartbeats else heartbeats.distinct()
     }
+
+    /** Une sonde est demandée ou en cours. */
+    val scanBusy: Boolean get() = scanRequest != null || _scan.value.running
 
     fun cancelFormatScan() {
         scanCancel = true
     }
 
-    private class ScanRun(val list: List<Char>, start: Long) {
+    private class ScanRun(val list: List<Char>, start: Long, val stopIfOnTrack: Boolean) {
+        var stoppedOnTrack = false
         var index = 0
         var probing = false
         var phaseSince = start
@@ -244,20 +261,23 @@ class TelemetryClient(
                 val now = clock()
                 scanRequest?.let { list ->
                     scanRequest = null
-                    scanRun = ScanRun(list, now)
-                    _scan.value = FormatScan(true, null, 0, list.size)
+                    scanRun = ScanRun(list, now, scanStopIfOnTrack)
+                    _scan.value = FormatScan(true, null, 0, list.size, stopIfOnTrack = scanStopIfOnTrack)
                 }
                 val run = scanRun
                 if (run != null) {
                     val silent = now - lastDatagramAt >= config.scanSilenceMs && now - run.phaseSince >= config.scanSilenceMs
                     if (!run.probing) {
                         if (scanCancel) run.index = run.list.size
-                        if (silent || now - run.phaseSince >= config.scanMaxSilenceMs) {
+                        // Voiture en piste : reprise après [Config.scanSilenceMs] au plus, même si le flux témoin continue
+                        // (la course passe avant la sonde ; ses derniers paquets ne doivent pas bloquer les replis de format).
+                        val onTrackResume = run.stoppedOnTrack && now - run.phaseSince >= config.scanSilenceMs
+                        if (silent || onTrackResume || now - run.phaseSince >= config.scanMaxSilenceMs) {
                             if (run.index >= run.list.size) {
                                 // Fin de la sonde : reprise normale, format préféré d'abord.
                                 scanRun = null
                                 scanCancel = false
-                                _scan.value = FormatScan(false, null, run.results.size, run.list.size, run.results.toList())
+                                _scan.value = FormatScan(false, null, run.results.size, run.list.size, run.results.toList(), run.stopIfOnTrack, run.stoppedOnTrack)
                                 formatIndex = 0
                                 format = order[0]
                                 formatSince = now
@@ -273,7 +293,7 @@ class TelemetryClient(
                                 run.sizes.clear()
                                 run.keys.clear()
                                 run.lastHeartbeat = Long.MIN_VALUE / 2
-                                _scan.value = FormatScan(true, run.list[run.index], run.index, run.list.size, run.results.toList())
+                                _scan.value = FormatScan(true, run.list[run.index], run.index, run.list.size, run.results.toList(), run.stopIfOnTrack)
                             }
                         }
                     } else if (now - run.phaseSince >= config.scanProbeMs || scanCancel) {
@@ -281,7 +301,7 @@ class TelemetryClient(
                         run.index++
                         run.probing = false
                         run.phaseSince = now
-                        _scan.value = FormatScan(true, null, run.index, run.list.size, run.results.toList())
+                        _scan.value = FormatScan(true, null, run.index, run.list.size, run.results.toList(), run.stopIfOnTrack, run.stoppedOnTrack)
                     }
                     // Heartbeat de la lettre sondée, dès le début de son écoute puis à intervalle régulier.
                     if (run.probing && now - run.lastHeartbeat >= config.scanHeartbeatMs) {
@@ -328,6 +348,13 @@ class TelemetryClient(
                         val seen = (probing.sizes[datagram.length] ?: 0) + 1
                         probing.sizes[datagram.length] = seen
                         if (seen <= 3) probing.keys += GT7Crypto.keysThatDecrypt(buffer, datagram.length)
+                    }
+                    if (probing.stopIfOnTrack && !probing.stoppedOnTrack) {
+                        val onTrack = GT7Crypto.decrypt(buffer, datagram.length)?.let(TelemetryParser::parseDecrypted)?.isOnTrack == true
+                        if (onTrack) {
+                            probing.stoppedOnTrack = true
+                            scanCancel = true
+                        }
                     }
                     continue
                 }
@@ -388,5 +415,14 @@ class TelemetryClient(
     companion object {
         /** Lettres majuscules et '~' : A, B, ~ et C servent de témoins connus. */
         val DEFAULT_SCAN: List<Char> = ('A'..'Z').toList() + '~'
+
+        /**
+         * Sonde automatique du diagnostic R&D : [DEFAULT_SCAN] avec un témoin « A » après chaque groupe de quatre
+         * lettres. Une lettre inconnue ne fait rien envoyer à la PS5 ; le témoin, lui, renvoie des paquets lisibles dont
+         * le drapeau « en piste » arrête la sonde. Entrer en piste l'arrête donc en moins d'une minute.
+         */
+        val AUTO_SCAN: List<Char> = DEFAULT_SCAN.chunked(4).flatMapIndexed { i, group ->
+            if (i == 0 || group.any { it in "ABC~" }) group else listOf('A') + group
+        }
     }
 }

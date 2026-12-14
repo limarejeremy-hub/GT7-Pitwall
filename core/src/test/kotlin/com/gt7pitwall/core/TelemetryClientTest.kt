@@ -37,6 +37,9 @@ class TelemetryClientTest {
     private class FakePs5(private val accepted: Set<PacketFormat>, private val extra: Map<Char, Int> = emptyMap()) {
         val socket = DatagramSocket(InetSocketAddress(InetAddress.getLoopbackAddress(), 0))
         val heartbeats = mutableListOf<Byte>()
+
+        /** Drapeaux 0x8E des paquets envoyés : en piste par défaut, 0 pour simuler les menus de GT7. */
+        @Volatile var flags: Int = com.gt7pitwall.core.telemetry.TelemetryPacket.FLAG_ON_TRACK
         private val worker = thread(isDaemon = true) {
             val buf = ByteArray(16)
             var id = 0
@@ -50,7 +53,7 @@ class TelemetryClientTest {
                         ?: extra[hb.toInt().toChar()] ?: continue
                     repeat(5) {
                         id++
-                        val plain = TestPackets.plain(lap = id, fuel = 100f - id, packetId = id, size = size)
+                        val plain = TestPackets.plain(lap = id, fuel = 100f - id, packetId = id, size = size, flags = flags)
                         val enc = GT7Crypto.encrypt(plain, iv = 1000 + id)
                         socket.send(DatagramPacket(enc, enc.size, req.address, req.port))
                     }
@@ -205,6 +208,38 @@ class TelemetryClientTest {
             // Une nouvelle sonde reste possible après une annulation.
             client.startFormatScan(listOf('Q'))
             withTimeout(10_000) { client.scan.first { !it.running && it.results.size == 1 && it.results.single().heartbeat == 'Q' } }
+        } finally {
+            client.stop()
+            scope.cancel()
+            ps5.close()
+        }
+    }
+
+    @Test
+    fun autoScanStopsAsSoonAsTheCarIsOnTrack() = runBlocking<Unit> {
+        val ps5 = FakePs5(setOf(PacketFormat.A, PacketFormat.TILDE)).apply { flags = 0 } // menus
+        val client = TelemetryClient(
+            config(ps5, fallbackMs = 300).copy(scanSilenceMs = 300, scanMaxSilenceMs = 1_500, scanProbeMs = 600, scanHeartbeatMs = 200),
+        )
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val emitted = java.util.Collections.synchronizedList(mutableListOf<PacketFormat>())
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { client.packets.collect { emitted += it.format } }
+        try {
+            client.start(scope, "127.0.0.1")
+            withTimeout(5_000) { client.status.first { it is ConnectionStatus.Receiving } }
+            client.startFormatScan(listOf('A', 'Q', 'A', 'R', 'A', 'S'), stopIfOnTrack = true)
+            assertTrue(client.scanBusy)
+            // Dans les menus, la sonde avance : le témoin « A » (doublons gardés) ne l'arrête pas.
+            withTimeout(10_000) { client.scan.first { it.done >= 2 } }
+            assertTrue(client.scan.value.running)
+            ps5.flags = com.gt7pitwall.core.telemetry.TelemetryPacket.FLAG_ON_TRACK // le pilote entre en piste
+            val done = withTimeout(10_000) { client.scan.first { !it.running } }
+            assertTrue(done.stoppedOnTrack && done.stopIfOnTrack)
+            assertTrue(done.results.size < 6, done.results.toString())
+            assertEquals('A', done.results.last().heartbeat)
+            val before = emitted.size
+            withTimeout(10_000) { while (emitted.size <= before) kotlinx.coroutines.delay(50) }
+            assertTrue(!client.scanBusy)
         } finally {
             client.stop()
             scope.cancel()

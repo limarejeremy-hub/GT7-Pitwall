@@ -19,6 +19,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,6 +54,7 @@ fun RdDiagnosticCard(engine: PitwallEngine) {
     var live by remember { mutableStateOf(rd.live()) }
     var status by remember { mutableStateOf<PitwallEngine.ShareStatus?>(null) }
     var busy by remember { mutableStateOf(false) }
+    val scan by engine.formatScan.collectAsState()
     val recovered = remember(running, status) { rd.captures().firstOrNull { it.state == RdCapture.State.RECOVERED } }
 
     LaunchedEffect(running) {
@@ -70,6 +72,11 @@ fun RdDiagnosticCard(engine: PitwallEngine) {
                 Text(
                     "Un clic pour démarrer, un clic pour terminer : un seul fichier ZIP à partager (paquets bruts, formats, " +
                         "course, stratégie, Véga, erreurs, performances). Rien d'autre à lancer pendant la course.",
+                    style = MaterialTheme.typography.bodySmall, color = PitColors.Muted,
+                )
+                Text(
+                    "Démarré dans un menu de GT7, le diagnostic sonde d'abord les formats de la PS5 (environ 5 min, " +
+                        "télémétrie coupée). La sonde s'arrête dès que tu es en piste.",
                     style = MaterialTheme.typography.bodySmall, color = PitColors.Muted,
                 )
                 OutlinedTextField(
@@ -110,6 +117,11 @@ fun RdDiagnosticCard(engine: PitwallEngine) {
                     "● Enregistrement : ${live.durationMs / 60_000} min ${(live.durationMs / 1000) % 60} s — ${live.packets} paquets, " +
                         "tailles ${live.sizes.keys.sorted().joinToString("/")} octets, ${"%.1f".format(Locale.FRANCE, mo)} Mo",
                     color = PitColors.Red, fontWeight = FontWeight.Bold,
+                )
+                if (scan.running) Text(
+                    "Sonde des formats : ${scan.done}/${scan.total}" + (scan.current?.let { " (« $it »)" } ?: "") +
+                        " — télémétrie coupée, entrer en piste l'arrête en moins d'une minute.",
+                    color = PitColors.Yellow, style = MaterialTheme.typography.bodySmall,
                 )
                 if (live.unknown > 0) Text("${live.unknown} paquet(s) illisible(s) : échantillons gardés pour analyse.", color = PitColors.Yellow, style = MaterialTheme.typography.bodySmall)
                 if (live.dropped > 0) Text("${live.dropped} paquet(s) perdus par l'enregistrement (stockage lent).", color = PitColors.Yellow, style = MaterialTheme.typography.bodySmall)

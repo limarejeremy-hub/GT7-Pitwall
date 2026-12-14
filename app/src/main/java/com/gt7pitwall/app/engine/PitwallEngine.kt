@@ -188,6 +188,10 @@ class PitwallEngine(
     var voiceBusy: () -> Boolean = { false }
 
     @Volatile private var lastCarPacketAtMs = 0L
+
+    /** Dernier paquet décodé (heure, drapeau « en piste ») : décide si la sonde automatique du diagnostic peut partir. */
+    @Volatile private var lastPacketAtMs = 0L
+    @Volatile private var lastPacketOnTrack = false
     private var lastGarageComputeMs = 0L
     private var lastGarageCode: Int? = null
     private var lastGarageEditionId: String? = null
@@ -207,6 +211,14 @@ class PitwallEngine(
                 val now = System.currentTimeMillis()
                 formatLog.onStatus(it, race.profile.id.label, now)
                 rdCapture?.let { rd -> if (rd.running) rd.onStatus(com.gt7pitwall.core.diagnostic.RdCapture.statusLabel(it), now) }
+            }
+        }
+        // Fin d'une sonde des formats (automatique ou manuelle) pendant un diagnostic R&D : résultats rangés dans le ZIP.
+        scope.launch {
+            var wasRunning = false
+            client.scan.collect { s ->
+                if (wasRunning && !s.running) rdCapture?.let { rd -> if (rd.running) rd.onFormatScan(s) }
+                wasRunning = s.running
             }
         }
     }
@@ -549,7 +561,23 @@ class PitwallEngine(
         rd.onStatus(com.gt7pitwall.core.diagnostic.RdCapture.statusLabel(client.status.value), System.currentTimeMillis())
         race.journal.sessionId?.let { rd.event("SESSION", "session de course déjà ouverte au démarrage : $it") }
         updateRawTap()
+        startAutoFormatScan(rd)
         return id
+    }
+
+    /**
+     * Sonde des formats lancée seule au démarrage du diagnostic, seulement dans les menus de GT7 (dernier paquet récent,
+     * voiture hors piste). Elle s'arrête d'elle-même dès qu'un paquet dit « voiture en piste ». Sinon, la raison est notée.
+     */
+    private fun startAutoFormatScan(rd: com.gt7pitwall.core.diagnostic.RdCapture) {
+        val age = lastPacketAtMs.takeIf { it > 0 }?.let { System.currentTimeMillis() - it }
+        val refusal = com.gt7pitwall.core.diagnostic.RdCapture.autoScanRefusal(age, lastPacketOnTrack, client.scanBusy)
+        if (refusal == null) {
+            client.startFormatScan(com.gt7pitwall.core.telemetry.TelemetryClient.AUTO_SCAN, stopIfOnTrack = true)
+            rd.event(com.gt7pitwall.core.diagnostic.RdCapture.SCAN_EVENT, "sonde des formats lancée automatiquement (menus de GT7)")
+        } else {
+            rd.event(com.gt7pitwall.core.diagnostic.RdCapture.SCAN_EVENT, "sonde des formats non lancée : $refusal")
+        }
     }
 
     /** Termine la capture en cours (sans export). */
@@ -1107,6 +1135,8 @@ class PitwallEngine(
     private suspend fun onPacket(p: TelemetryPacket) {
         val now = System.currentTimeMillis()
         if (p.carCode > 0) lastCarPacketAtMs = now
+        lastPacketAtMs = now
+        lastPacketOnTrack = p.isOnTrack
         runCatching {
             positionProbe.onPacket(p, now)
             torqueProbe.onPacket(p)
