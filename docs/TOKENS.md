@@ -23,7 +23,7 @@ chaque mission**, sinon la mesure est perdue (notée « indisponible », jamais 
 | Date | Mission (branche) | PR | Validée | Appels | Entrée | Sortie | Cache lu | Cache écrit | Ctx min | Médian | P95 | Compactions |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | 26/11 | pitwall-token-optimization (outillage, session complète hors tests imbriqués) | #97 | CI verte | 54 | 112 | 35 527 | 7 624 155 | 119 170 | 91 529 | 146 500 | 181 030 | 0 |
-| 26/11 | black-box (mission complète, relevé avant la fin de la CI) | #98 | CI en cours | 89 | 174 | 120 535 | 20 386 134 | 267 611 | 93 420 | 256 397 | 324 648 | 0 |
+| 26/11 | black-box (mission complète, relevé avant la fin de la CI) | #98 | CI verte (75d804b) | 89 | 174 | 120 535 | 20 386 134 | 267 611 | 93 420 | 256 397 | 324 648 | 0 |
 
 Constats de la session d'outillage : ≈ 91 k tokens de charge fixe par appel, avant tout travail ; les plus gros
 résultats d'outils sont des sorties Bash et des listes de PR complètes (à filtrer : `fields`, `head`, `grep`).
